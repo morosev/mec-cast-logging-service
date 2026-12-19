@@ -108,10 +108,31 @@
       </p>
     </section>
 
-    <!-- radio: the gNB's own view of the same session -->
+    <!-- path: each frame through the RAN, from mec-cast's trace-join -->
+    <section class="card hidden" id="pathCard" style="margin-bottom:18px">
+      <div class="ran-head">
+        <h2>Path through the RAN <span class="badge muted" id="pathBadge"></span></h2>
+        <div class="controls ran-controls">
+          <div class="field">
+            <label for="pathDir">Direction</label>
+            <select id="pathDir"></select>
+          </div>
+        </div>
+      </div>
+      <div class="ran-grid" id="pathPanels"></div>
+      <p class="hint">
+        Same time axis as glass-to-glass above. From mec-cast's trace-join, which follows
+        each packet past the UE, the DU, F1-U, the CU-UP, N3 and N6. Per frame, each band
+        is the time from one stage's last packet to the next stage's last packet; the dashed
+        line is the frame's whole time in the network. Per second, each segment's p95 over
+        its packets. TBs, PRBs and retransmissions are those of the frame's packets.
+      </p>
+    </section>
+
+    <!-- radio: the DU's and CU's own view of the same session -->
     <section class="card hidden" id="ranCard" style="margin-bottom:18px">
       <div class="ran-head">
-        <h2>Radio (gNB) <span class="badge muted" id="ranBadge"></span></h2>
+        <h2>Radio (DU/CU) <span class="badge muted" id="ranBadge"></span></h2>
         <div class="controls ran-controls">
           <div class="field">
             <label for="ranSource">Source</label>
@@ -125,11 +146,11 @@
       </div>
       <div class="ran-grid" id="ranPanels"></div>
       <p class="hint">
-        Same time axis as glass-to-glass above. <em>Metrics tap</em> is the gNB's JSON
+        Same time axis as glass-to-glass above. <em>Metrics tap</em> is the DU's and CU's JSON
         export, one point per report; <em>KPM (E2 xApp)</em> is the standard E2SM-KPM
         subset at 1 s, which fills the throughput panel only. Either appears when that
         source sent to this service (<code>RAN_LOGGING</code>, <code>KPM_LOGGING</code>).
-        Dashed lines mark PRB-quota controls the gNB answered; red ones it refused.
+        Dashed lines mark PRB-quota controls the DU answered; red ones it refused.
       </p>
     </section>
 

@@ -380,3 +380,47 @@ async def test_session_ran_without_ran_data_is_empty_not_404(client: httpx.Async
     response = await client.get(f"{PREFIX}/sessions/no-such-run/ran")
     assert response.status_code == 200
     assert response.json() == {"trace_id": "no-such-run", "sources": [], "controls": []}
+
+
+async def test_session_path_returns_trace_joins_entries(client: httpx.AsyncClient) -> None:
+    """What the dashboard's path panels read: trace-join's frame and window
+    entries for one run, as it posts them; its run summary is left out."""
+    t0 = int(NOW.timestamp() * 1e9)
+    row = lambda metric, value: {"metric": metric, "value": value, "unit": "ns", "t_ns": t0}  # noqa: E731
+    base = {"service": "mec-cast-ran-trace", "trace_id": "run-path"}
+    await seed(
+        client,
+        [
+            entry(
+                **base,
+                message="uplink frame rtps:ab:1",
+                context={
+                    "kind": "frame",
+                    "dir": "uplink",
+                    "frame": "rtps:ab:1",
+                    "stages": {"ue": {"first_ns": t0, "last_ns": t0}},
+                    "norm": [row("frame.ue-n6_ns", 2e8), row("frame.tbs", 12)],
+                },
+            ),
+            entry(
+                **base,
+                message="uplink path, 1 segments",
+                context={
+                    "kind": "window",
+                    "dir": "uplink",
+                    "window_start_ns": t0,
+                    "norm": [row("path.ue-n6.p50_ns", 1.9e8), row("path.ue-n6.p95_ns", 2.4e8)],
+                },
+            ),
+            entry(**base, message="run joined", context={"kind": "summary", "journeys": 9}),
+        ],
+    )
+    response = await client.get(f"{PREFIX}/sessions/run-path/path")
+    assert response.status_code == 200, response.text
+    (up,) = response.json()["directions"]
+    assert up["frames"]["frame"] == ["rtps:ab:1"]
+    assert up["frames"]["segments"] == [{"name": "ue-n6", "values": [2e8]}]
+    assert up["frames"]["tbs"] == [12]
+    assert up["windows"]["p95"] == [{"name": "ue-n6", "values": [2.4e8]}]
+    empty = await client.get(f"{PREFIX}/sessions/no-such-run/path")
+    assert empty.status_code == 200 and empty.json()["directions"] == []

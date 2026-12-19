@@ -256,6 +256,29 @@ class LogRepository:
         async with self._pool.acquire() as connection:
             return await connection.fetch(query, trace_id)
 
+    async def session_path(self, trace_id: str) -> list[asyncpg.Record]:
+        """trace-join's frame and window entries of one session, oldest first.
+
+        Only what the charts read: kind, direction, frame key, window start and
+        the normalised rows. The per-stage times (``context.stages``) stay in
+        the database.
+        """
+        query = """
+            SELECT "timestamp",
+                   context->>'kind'            AS kind,
+                   context->>'dir'             AS dir,
+                   context->>'frame'           AS frame,
+                   context->>'window_start_ns' AS window_start_ns,
+                   context->'norm'             AS norm
+            FROM log_entries
+            WHERE trace_id = $1
+              AND service = 'mec-cast-ran-trace'
+              AND context->>'kind' IN ('frame', 'window')
+            ORDER BY "timestamp" ASC, id ASC
+        """
+        async with self._pool.acquire() as connection:
+            return await connection.fetch(query, trace_id)
+
     async def count_before(self, before: datetime) -> int:
         """Count entries older than ``before``."""
         async with self._pool.acquire() as connection:

@@ -358,6 +358,57 @@ class RanControl(BaseModel):
     detail: str = ""
 
 
+class PathSegment(BaseModel):
+    """One segment of the path, between two stages, aligned with ``t``."""
+
+    name: str = Field(
+        description="<from>-<to>, mec-cast's trace-join stage names, e.g. ue-du_first."
+    )
+    values: list[float | None] = Field(
+        description="Nanoseconds; null where the frame or second had none."
+    )
+
+
+class PathFrames(BaseModel):
+    """Per frame: each segment, from one stage's last packet to the next's."""
+
+    t: list[float] = Field(description="Unix seconds: the frame's first sighting.")
+    frame: list[str]
+    segments: list[PathSegment] = Field(description="In path order.")
+    network_ns: list[float | None] = Field(
+        description="First packet at the first stage after the app, to the last at the last."
+    )
+    packets: list[float | None]
+    tbs: list[float | None]
+    prbs: list[float | None]
+    harq_retx: list[float | None]
+    rlc_retx: list[float | None]
+
+
+class PathWindows(BaseModel):
+    """Per second: each segment's p50 and p95 over its packets."""
+
+    t: list[float] = Field(description="Unix seconds: the window's start.")
+    p50: list[PathSegment]
+    p95: list[PathSegment]
+
+
+class PathDirection(BaseModel):
+    dir: str = Field(description="uplink or downlink.")
+    frames: PathFrames
+    windows: PathWindows
+
+
+class SessionPath(BaseModel):
+    """Each packet's path through the RAN, as mec-cast's trace-join posted it.
+
+    Empty ``directions`` is an ordinary answer: a run with no packet tracing.
+    """
+
+    trace_id: str
+    directions: list[PathDirection]
+
+
 class SessionRan(BaseModel):
     """The radio side of a session, shaped for charting.
 

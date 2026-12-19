@@ -14,7 +14,10 @@
 const API = '/api/v1';
 const $ = (id) => document.getElementById(id);
 
-const state = { sessions: [], detail: null, series: null, ran: null, charts: [], ranSource: null, ranUe: null };
+const state = {
+  sessions: [], detail: null, series: null, ran: null, path: null, charts: [],
+  ranSource: null, ranUe: null, pathDir: null,
+};
 
 /* ── formatting ─────────────────────────────────────────────────────── */
 
@@ -150,20 +153,24 @@ async function loadSessions() {
 async function loadSession(traceId) {
   const slo = $('slo').value;
   const id = encodeURIComponent(traceId);
-  const [detail, series, ran] = await Promise.all([
+  const [detail, series, ran, path] = await Promise.all([
     getJSON(`${API}/sessions/${id}?slo_ms=${slo}`),
     getJSON(`${API}/sessions/${id}/timeseries`),
     // The radio panel is optional: an older service without the endpoint,
-    // or a run with no gNB, must not take the rest of the page down with it.
+    // or a run with no DU, must not take the rest of the page down with it.
     getJSON(`${API}/sessions/${id}/ran`).catch(() => null),
+    // Likewise the path panels: only runs with packet tracing have them.
+    getJSON(`${API}/sessions/${id}/path`).catch(() => null),
   ]);
   if (!state.detail || state.detail.trace_id !== traceId) {
     state.ranSource = null;
     state.ranUe = null;
+    state.pathDir = null;
   }
   state.detail = detail;
   state.series = series;
   state.ran = ran;
+  state.path = path;
   render();
 }
 
@@ -695,8 +702,143 @@ function fillShame(series) {
     : `<tr><td colspan="7" class="dim">No glass-to-glass readings in this session.</td></tr>`;
 }
 
-/* ── radio (gNB) ────────────────────────────────────────────────────────
-   The gNB's view of the same session, from whichever RAN source logged it:
+/* ── path through the RAN ────────────────────────────────────────────────
+   mec-cast's trace-join (service `mec-cast-ran-trace`): per frame, the time
+   between consecutive stages of the path; per second, each segment's p95.
+   Segment names are `<from>-<to>` in trace-join's stage names. */
+
+const SEGMENT_COLORS = ['--accent', '--blue', '--violet', '--amber', '--rose', '--green',
+  '--accent-dim', '--text-muted'];
+const STAGE_LABELS = {
+  app: 'app', ue: 'UE', du_first: 'DU first', du_done: 'DU done', f1u: 'F1-U',
+  cu_rx: 'CU-UP in', cu_out: 'CU-UP out', n3: 'N3', n6: 'N6',
+};
+const segmentLabel = (name) => name.split('-').map((s) => STAGE_LABELS[s] || s).join(' → ');
+const msText = (v) => (v === null || v === undefined ? '—'
+  : `${v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(3)} ms`);
+
+function pathChart(target, axes, series, data, extra = {}) {
+  const options = {
+    ...chartSize(target, 200),
+    scales: { x: { time: false }, ms: {}, n: {}, n2: {} },
+    legend: { live: true },
+    cursor: { drag: { x: true, y: false } },
+    axes: [elapsedAxis(), ...axes],
+    series: [{ label: 'elapsed', value: (_, v) => clock(v) }, ...series],
+    ...extra,
+  };
+  state.charts.push(new uPlot(options, data, target));
+}
+
+/** A frame missing a stage has a segment that skips it (`ue-f1u`). Those
+ *  that few frames have are added up into one band, so the legend names the
+ *  path the frames took. */
+function commonSegments(frames) {
+  const n = frames.t.length;
+  const seen = (s) => s.values.filter((v) => v !== null).length;
+  const common = frames.segments.filter((s) => seen(s) >= 0.05 * n);
+  const rare = frames.segments.filter((s) => seen(s) < 0.05 * n);
+  if (!rare.length) return common;
+  const other = frames.t.map((_, i) => {
+    const vs = rare.map((s) => s.values[i]).filter((v) => v !== null);
+    return vs.length ? vs.reduce((a, b) => a + b, 0) : null;
+  });
+  return [...common, { name: 'other', label: `other (${rare.length} skipping a stage)`, values: other }];
+}
+
+/** Per frame, the segments stacked: each band is one segment's own time. */
+function drawPathStack(target, frames, origin, colorOf) {
+  const segs = commonSegments(frames);
+  const own = segs.map((s) => s.values.map((v) => (v === null ? null : v / 1e6)));
+  // A segment is negative when a stage's last packet is not the next
+  // stage's last (reordering, or a packet one stage did not see). It is
+  // stacked as zero; the legend gives its value.
+  const cum = [];
+  segs.forEach((_, k) => cum.push(frames.t.map((_, i) => {
+    if (own.every((o) => o[i] === null)) return null;
+    return own.slice(0, k + 1).reduce((sum, o) => sum + Math.max(o[i] ?? 0, 0), 0);
+  })));
+  const points = frames.t.length < 80 ? { show: true, size: 4 } : { show: false };
+  const series = segs.map((s, k) => ({
+    label: s.label || segmentLabel(s.name), scale: 'ms', stroke: css(colorOf(s.name)), width: 1, points,
+    value: (_, __, ___, idx) => msText(idx === null || idx === undefined ? null : own[k][idx]),
+    ...(k === 0 ? { fill: `color-mix(in srgb, ${css(colorOf(s.name))} 35%, transparent)` } : {}),
+  }));
+  series.push({ label: 'network', scale: 'ms', stroke: css('--text-muted'), width: 1.2, dash: [5, 4],
+    points, value: (_, v) => msText(v) });
+  const bands = segs.slice(1).map((s, k) => ({
+    series: [k + 2, k + 1], fill: `color-mix(in srgb, ${css(colorOf(s.name))} 35%, transparent)` }));
+  pathChart(target, [msAxis('milliseconds')], series,
+    [frames.t.map((t) => t - origin), ...cum, frames.network_ns.map((v) => (v === null ? null : v / 1e6))],
+    { bands });
+}
+
+function drawPathWindows(target, windows, origin, colorOf, only) {
+  const p95 = only ? windows.p95.filter((s) => only.has(s.name)) : windows.p95;
+  pathChart(target, [msAxis('milliseconds')],
+    p95.map((s) => ({ label: segmentLabel(s.name), scale: 'ms', stroke: css(colorOf(s.name)),
+      width: 1.6, value: (_, v) => msText(v) })),
+    [windows.t.map((t) => t - origin), ...p95.map((s) => s.values.map((v) => (v === null ? null : v / 1e6)))]);
+}
+
+function countAxis(label, scale, side = 3) {
+  return { ...msAxis(label), scale, side, grid: side === 1 ? { show: false } : msAxis(label).grid };
+}
+
+function drawPathCounts(target, frames, origin, picks, twoScales) {
+  const x = frames.t.map((t) => t - origin);
+  const points = frames.t.length < 80 ? { show: true, size: 4 } : { show: false };
+  const axes = twoScales
+    ? [countAxis(picks[0][1], 'n'), countAxis(picks[1][1], 'n2', 1)]
+    : [countAxis('count', 'n')];
+  pathChart(target, axes,
+    picks.map(([key, label, color], i) => ({ label, scale: twoScales && i === 1 ? 'n2' : 'n',
+      stroke: css(color), width: 1.6, points, value: (_, v) => (v === null ? '—' : String(v)) })),
+    [x, ...picks.map(([key]) => frames[key])]);
+}
+
+function drawPath(path, origin) {
+  const card = $('pathCard');
+  if (!path || !path.directions.length) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  const dirs = path.directions.map((d) => d.dir);
+  if (!dirs.includes(state.pathDir)) state.pathDir = dirs[0];
+  fillSelect($('pathDir'), dirs.map((d) => [d, d]), state.pathDir);
+  const d = path.directions.find((x) => x.dir === state.pathDir);
+  const zero = origin ?? d.frames.t[0] ?? d.windows.t[0] ?? 0;
+
+  // One colour per segment, the same in both panels that name it.
+  // The segments the frames took; per second, the same ones, when there are
+  // frames to say which.
+  const common = commonSegments(d.frames);
+  const only = common.length ? new Set(common.map((s) => s.name)) : null;
+  const names = [...new Set([...common, ...d.windows.p95].map((s) => s.name))];
+  const colorOf = (name) => (name === 'other' ? '--text-faint'
+    : SEGMENT_COLORS[names.indexOf(name) % SEGMENT_COLORS.length]);
+
+  const frames = d.frames.t.length;
+  $('pathBadge').textContent = `${frames} frame${frames === 1 ? '' : 's'} · ${d.windows.t.length} s`;
+  const panels = [];
+  if (frames && d.frames.segments.length) panels.push(['Per frame, by segment', (t) => drawPathStack(t, d.frames, zero, colorOf)]);
+  if (d.windows.t.length) panels.push(['p95 per second, by segment', (t) => drawPathWindows(t, d.windows, zero, colorOf, only)]);
+  if (frames && d.frames.tbs.some((v) => v !== null)) {
+    panels.push(['TBs and PRBs per frame', (t) => drawPathCounts(t, d.frames, zero,
+      [['tbs', 'TBs', '--accent'], ['prbs', 'PRBs', '--blue']], true)]);
+    panels.push(['Retransmissions per frame', (t) => drawPathCounts(t, d.frames, zero,
+      [['harq_retx', 'HARQ', '--rose'], ['rlc_retx', 'RLC', '--amber']], false)]);
+  }
+  const grid = $('pathPanels');
+  grid.innerHTML = panels.map(([title], i) =>
+    `<div class="ran-panel"><h3>${escapeHtml(title)}</h3><div class="chart" id="pathPanel${i}"></div></div>`)
+    .join('');
+  panels.forEach(([, draw], i) => draw($(`pathPanel${i}`)));
+}
+
+/* ── radio (DU/CU) ──────────────────────────────────────────────────────
+   The DU's and CU's view of the same session, from whichever RAN source logged it:
    the metrics tap (`mec-cast-ran`, rich, per report) or the E2 xApp
    (`mec-cast-ran-kpm`, the KPM subset, 1 s). Metric names are the canonical
    ones of mec-cast's ran/schema/metrics.md. */
@@ -836,7 +978,7 @@ function drawRan(ran, origin) {
   fillSelect($('ranUe'), source.ues.length ? source.ues.map((u) => [u, ueLabel(u)]) : [['', 'cell only']],
     state.ranUe);
 
-  // One marker per control: the gNB's answer (ack or failed). The `sent` row
+  // One marker per control: the DU's answer (ack or failed). The `sent` row
   // before it lands a few ms earlier and would only draw a double line.
   const answered = ran.controls.filter((c) => c.outcome !== 'sent');
   const sent = answered.length;
@@ -944,6 +1086,7 @@ function render() {
   fillMetrics(detail);
   fillServices(detail);
   fillShame(primary);
+  drawPath(state.path, series.t.length ? series.t[0] : null);
   drawRan(state.ran, series.t.length ? series.t[0] : null);
 }
 
@@ -1031,6 +1174,11 @@ $('session').addEventListener('change', async (event) => {
 $('ranSource').addEventListener('change', (event) => {
   state.ranSource = event.target.value;
   state.ranUe = null;
+  if (state.detail) render();
+});
+
+$('pathDir').addEventListener('change', (event) => {
+  state.pathDir = event.target.value;
   if (state.detail) render();
 });
 

@@ -20,6 +20,7 @@ from .schemas import (
     LogPage,
     SessionDetail,
     SessionList,
+    SessionPath,
     SessionRan,
     SessionSummary,
     SessionTimeseries,
@@ -27,7 +28,13 @@ from .schemas import (
     decode_cursor,
     encode_cursor,
 )
-from .sessions import DEFAULT_SLO_NS, build_ran, build_session_detail, build_timeseries
+from .sessions import (
+    DEFAULT_SLO_NS,
+    build_path,
+    build_ran,
+    build_session_detail,
+    build_timeseries,
+)
 
 health_router = APIRouter(tags=["health"])
 logs_router = APIRouter(tags=["logs"])
@@ -226,9 +233,7 @@ async def list_sessions(
         )
         for row in rows
     ]
-    return SessionList(
-        since=window_start, until=window_end, count=len(items), items=items
-    )
+    return SessionList(since=window_start, until=window_end, count=len(items), items=items)
 
 
 @sessions_router.get(
@@ -279,6 +284,21 @@ async def session_ran(trace_id: str, repository: RepositoryDep) -> SessionRan:
     Never 404: a session with no RAN data answers with empty ``sources``.
     """
     return build_ran(trace_id, await repository.session_ran(trace_id))
+
+
+@sessions_router.get(
+    "/sessions/{trace_id}/path",
+    response_model=SessionPath,
+    summary="Each frame's and each second's path delay through the RAN, per direction",
+)
+async def session_path(trace_id: str, repository: RepositoryDep) -> SessionPath:
+    """mec-cast's trace-join entries (service ``mec-cast-ran-trace``): per
+    frame, the delay between consecutive stages and the frame's TBs, PRBs and
+    retransmissions; per second, each segment's p50 and p95.
+
+    Never 404: a session with no packet tracing answers with empty ``directions``.
+    """
+    return build_path(trace_id, await repository.session_path(trace_id))
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

@@ -67,7 +67,8 @@ Base path is `/api/v1`. Health endpoints sit at the root.
 | GET    | `/api/v1/sessions`                         | Measurement sessions in a time window      |
 | GET    | `/api/v1/sessions/{trace_id}`              | Aggregate statistics for one session       |
 | GET    | `/api/v1/sessions/{trace_id}/timeseries`   | Per-window columns for the charts          |
-| GET    | `/api/v1/sessions/{trace_id}/ran`          | The gNB's radio metrics, per RAN source    |
+| GET    | `/api/v1/sessions/{trace_id}/ran`          | The DU's and CU's radio metrics, per source |
+| GET    | `/api/v1/sessions/{trace_id}/path`         | Each frame's path delay through the RAN    |
 | GET    | `/dashboard`                               | The web dashboard (see below)              |
 | GET    | `/`                                        | Redirects to `/dashboard`                  |
 | GET    | `/health`                                  | Liveness — does not touch the database     |
@@ -177,9 +178,32 @@ and marked in the picker, rather than silently showing a different one.
 A run absent from *every* period was never recorded rather than aged out:
 components post only when their `LOGGING_URL` is set.
 
-### Radio (gNB)
+### Path through the RAN
 
-Below glass-to-glass, on the same time axis, the gNB's view of the session,
+Below glass-to-glass, on the same time axis, each frame's path through the
+RAN, read from `/sessions/{trace_id}/path`. It comes from mec-cast's
+trace-join (`ran/trace-join`), which posts as `mec-cast-ran-trace` when the
+run traces packets. A direction picker chooses uplink or downlink.
+
+| Panel | What it shows |
+|---|---|
+| Per frame, by segment | Stacked: from each stage's last packet to the next stage's (UE, DU, F1-U, CU-UP, N3, N6); dashed, the frame's whole time in the network |
+| p95 per second, by segment | Each segment's p95 over that second's packets |
+| TBs and PRBs per frame | The transport blocks and PRBs that carried the frame's packets |
+| Retransmissions per frame | HARQ and RLC retransmissions among them |
+
+The endpoint reads `context.kind` (`frame` or `window`), `context.dir`,
+`context.frame`, `context.window_start_ns` and the normalised rows in
+`context.norm` (`frame.<from>-<to>_ns`, `frame.network_ns`, `frame.tbs`...;
+`path.<segment>.p50_ns`, `.p95_ns`). Segments that skip a stage, from frames
+a stage did not see, are added up as one band when few frames have them. A
+segment can be negative when a stage's last packet is not the next stage's
+last; it is stacked as zero, with its value in the legend. The panel is
+hidden for a session with no trace-join entries.
+
+### Radio (DU/CU)
+
+Below the path, on the same time axis, the DU's and CU's view of the session,
 read from `/sessions/{trace_id}/ran`. It comes from mec-cast's two RAN sources,
 each optional and each switched separately on the mec-cast side:
 
@@ -194,7 +218,7 @@ Both post their normalised rows as `context.norm` (`ue`, `metric`, `value`,
 with the application. The endpoint reads only those two fields and
 `context.control`, never the raw report. A source picker and a UE picker
 choose what is shown; panels a source cannot fill are listed, not drawn empty.
-Control actions the gNB answered are dashed markers, refused ones red. The
+Control actions the DU answered are dashed markers, refused ones red. The
 panel is hidden for a session with no RAN entries.
 
 ## Retention

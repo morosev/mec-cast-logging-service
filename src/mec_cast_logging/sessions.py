@@ -24,12 +24,17 @@ from .schemas import (
     METRIC_NAMES,
     BudgetSplit,
     MetricSummary,
+    PathDirection,
+    PathFrames,
+    PathSegment,
+    PathWindows,
     PtpSummary,
     RanControl,
     RanSeries,
     RanSource,
     ServiceStats,
     SessionDetail,
+    SessionPath,
     SessionRan,
     SessionTimeseries,
 )
@@ -482,3 +487,107 @@ def build_ran(trace_id: str, rows: Sequence[Any]) -> SessionRan:
         )
     controls.sort(key=lambda c: c.t)
     return SessionRan(trace_id=trace_id, sources=sources, controls=controls)
+
+
+#: trace-join's stages in path order (mec-cast's ran/trace-join), per direction.
+PATH_STAGES = {
+    "uplink": ("app", "ue", "du_first", "du_done", "f1u", "cu_rx", "cu_out", "n3", "n6"),
+    "downlink": ("app", "n6", "n3", "cu_rx", "cu_out", "f1u", "du_first", "ue"),
+}
+FRAME_COUNTS = ("packets", "tbs", "prbs", "harq_retx", "rlc_retx")
+
+
+def _segment_order(direction: str, name: str) -> tuple[int, int]:
+    stages = PATH_STAGES.get(direction, ())
+    a, _, b = name.partition("-")
+    rank = lambda s: stages.index(s) if s in stages else len(stages)  # noqa: E731
+    return rank(a), rank(b)
+
+
+def _norm_values(norm: Any) -> dict[str, float]:
+    values: dict[str, float] = {}
+    if isinstance(norm, list):
+        for item in norm:
+            if isinstance(item, dict):
+                value = _number(item.get("value"))
+                if value is not None:
+                    values[str(item.get("metric") or "")] = value
+    return values
+
+
+def _norm_t(norm: Any) -> float | None:
+    if isinstance(norm, list):
+        for item in norm:
+            if isinstance(item, dict) and _number(item.get("t_ns")):
+                return _number(item.get("t_ns")) / 1e9
+    return None
+
+
+def _columns(
+    direction: str, points: list[dict[str, float]], prefix: str, suffix: str
+) -> list[PathSegment]:
+    names = {
+        m[len(prefix) : -len(suffix)]
+        for p in points
+        for m in p
+        if m.startswith(prefix) and m.endswith(suffix) and "-" in m
+    }
+    return [
+        PathSegment(name=n, values=[p.get(f"{prefix}{n}{suffix}") for p in points])
+        for n in sorted(names, key=lambda n: _segment_order(direction, n))
+    ]
+
+
+def build_path(trace_id: str, rows: Sequence[Any]) -> SessionPath:
+    """Project trace-join's entries into per-direction columns.
+
+    A frame entry's norm rows are ``frame.<from>-<to>_ns`` between
+    consecutive stages, ``frame.network_ns`` and the frame's counts; a
+    window entry's are ``path.<segment>.p50_ns`` and ``.p95_ns``. Time is
+    the frame's first sighting, or the window's start, on the hosts' clock.
+    """
+    frames: dict[str, list[tuple[float, str, dict[str, float]]]] = {}
+    windows: dict[str, dict[float, dict[str, float]]] = {}
+    for row in rows:
+        direction = str(row["dir"] or "")
+        values = _norm_values(row["norm"])
+        if row["kind"] == "frame":
+            t = _norm_t(row["norm"])
+            frames.setdefault(direction, []).append(
+                (
+                    t if t is not None else row["timestamp"].timestamp(),
+                    str(row["frame"] or ""),
+                    values,
+                )
+            )
+        elif row["kind"] == "window":
+            start = _number(row["window_start_ns"])
+            t = start / 1e9 if start else row["timestamp"].timestamp()
+            windows.setdefault(direction, {}).setdefault(t, {}).update(values)
+
+    directions = []
+    for direction in ("uplink", "downlink"):
+        fs = sorted(frames.get(direction, []), key=lambda f: f[0])
+        ws = sorted(windows.get(direction, {}).items())
+        if not fs and not ws:
+            continue
+        points = [f[2] for f in fs]
+        wpoints = [w[1] for w in ws]
+        directions.append(
+            PathDirection(
+                dir=direction,
+                frames=PathFrames(
+                    t=[f[0] for f in fs],
+                    frame=[f[1] for f in fs],
+                    segments=_columns(direction, points, "frame.", "_ns"),
+                    network_ns=[p.get("frame.network_ns") for p in points],
+                    **{k: [p.get(f"frame.{k}") for p in points] for k in FRAME_COUNTS},
+                ),
+                windows=PathWindows(
+                    t=[w[0] for w in ws],
+                    p50=_columns(direction, wpoints, "path.", ".p50_ns"),
+                    p95=_columns(direction, wpoints, "path.", ".p95_ns"),
+                ),
+            )
+        )
+    return SessionPath(trace_id=trace_id, directions=directions)
