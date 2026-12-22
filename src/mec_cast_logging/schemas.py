@@ -211,6 +211,8 @@ class BudgetSplit(BaseModel):
     processing_ns: float
     unaccounted_ns: float
     total_ns: float
+    encode_ns: float = Field(default=0.0, description="The part of sender_ns spent encoding.")
+    decode_ns: float = Field(default=0.0, description="The part of processing_ns spent decoding.")
 
 
 class SessionSummary(BaseModel):
@@ -291,6 +293,13 @@ class SessionTimeseries(BaseModel):
     sender_mean_ns: list[float | None]
     network_mean_ns: list[float | None]
     processing_mean_ns: list[float | None]
+    encode_mean_ns: list[float | None] = Field(
+        description="The sending side's encode time, from its window nearest in time: "
+        "the part of sender_mean_ns spent encoding. Null when it did not encode."
+    )
+    decode_mean_ns: list[float | None] = Field(
+        description="This window's own decode time, part of processing_mean_ns."
+    )
     ptp_offset_ns: list[float | None]
     ptp_reliable: list[bool]
     samples_delta: list[int]

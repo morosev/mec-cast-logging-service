@@ -16,6 +16,7 @@ sum. Only ``drops.samples_delta`` is per-window.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -192,8 +193,20 @@ def _codec(contexts: Sequence[dict[str, Any]]) -> dict[str, MetricSummary]:
     return found
 
 
-def _budget(metrics: dict[str, MetricSummary]) -> BudgetSplit | None:
-    """Split the e2e mean into its three stages, with the residual made explicit."""
+def _codec_mean(contexts: Sequence[dict[str, Any]], name: str) -> float:
+    """Count-weighted mean of one codec metric over windows; 0 when absent."""
+    summary = _codec(contexts).get(name)
+    return summary.mean_ns if summary else 0.0
+
+
+def _budget(
+    metrics: dict[str, MetricSummary], encode_ns: float = 0.0, decode_ns: float = 0.0
+) -> BudgetSplit | None:
+    """Split the e2e mean into its three stages, with the residual made explicit.
+
+    The codec times are parts of the sender and processing stages. They come
+    from other windows than those stages, so each is capped at its stage.
+    """
     e2e = metrics.get("e2e")
     if e2e is None:
         return None
@@ -206,6 +219,8 @@ def _budget(metrics: dict[str, MetricSummary]) -> BudgetSplit | None:
         processing_ns=processing,
         unaccounted_ns=e2e.mean_ns - (sender + network + processing),
         total_ns=e2e.mean_ns,
+        encode_ns=min(encode_ns, sender),
+        decode_ns=min(decode_ns, processing),
     )
 
 
@@ -258,6 +273,7 @@ def build_session_detail(
     uplink_contexts = [c for c, leg in zip(contexts, legs, strict=True) if leg == LEG_UPLINK]
     primary_leg = LEG_UPLINK if uplink_contexts else None
     headline = uplink_contexts or contexts
+    source_contexts = [c for c, leg in zip(contexts, legs, strict=True) if leg == LEG_SOURCE]
 
     metrics: dict[str, MetricSummary] = {}
     for name in METRIC_NAMES:
@@ -367,12 +383,23 @@ def build_session_detail(
         primary_leg=primary_leg,
         by_service=by_service,
         ptp=ptp,
-        budget=_budget(metrics),
+        # The sending side's encode, never the edge's: that one codes the result
+        # it returns, which is no part of the sending leg.
+        budget=_budget(
+            metrics,
+            encode_ns=_codec_mean(source_contexts, "encode"),
+            decode_ns=_codec_mean(headline, "decode"),
+        ),
         effective_rate_hz=(total_rows / duration_s) if duration_s > 0 else None,
         slo_threshold_ns=slo_threshold_ns,
         slo_compliance_pct=compliance,
         p99_drift_ns_per_min=drift,
     )
+
+
+#: How far apart two services' windows may be and still describe one moment.
+#: Recorders post every 2 s, each on its own phase.
+ENCODE_NEAR_S = 5.0
 
 
 def build_timeseries(trace_id: str, rows: Sequence[Any]) -> SessionTimeseries:
@@ -386,6 +413,22 @@ def build_timeseries(trace_id: str, rows: Sequence[Any]) -> SessionTimeseries:
             _number(block.get(key)) if (block := _metric(context, name)) is not None else None
             for context in contexts
         ]
+
+    # The sending side reports its encode time in windows of its own, so each
+    # row takes the nearest in time, if near enough to be the same moment.
+    encodes = [
+        (stamp.timestamp(), mean)
+        for row, stamp, context in zip(rows, timestamps, contexts, strict=True)
+        if leg_of(row["service"]) == LEG_SOURCE
+        and (block := _metric(context, "encode")) is not None
+        and (mean := _number(block.get("mean_ns"))) is not None
+    ]
+    encode_at = [stamp for stamp, _ in encodes]
+
+    def nearest_encode(at: float) -> float | None:
+        i = bisect_left(encode_at, at)
+        near = min(encodes[max(i - 1, 0) : i + 1], key=lambda e: abs(e[0] - at), default=None)
+        return near[1] if near and abs(near[0] - at) <= ENCODE_NEAR_S else None
 
     return SessionTimeseries(
         trace_id=trace_id,
@@ -401,6 +444,8 @@ def build_timeseries(trace_id: str, rows: Sequence[Any]) -> SessionTimeseries:
         sender_mean_ns=metric_column("sender", "mean_ns"),
         network_mean_ns=metric_column("network", "mean_ns"),
         processing_mean_ns=metric_column("processing", "mean_ns"),
+        encode_mean_ns=[nearest_encode(stamp.timestamp()) for stamp in timestamps],
+        decode_mean_ns=metric_column("decode", "mean_ns"),
         ptp_offset_ns=[
             _number((context.get("ptp") or {}).get("offset_ns")) for context in contexts
         ],

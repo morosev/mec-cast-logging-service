@@ -187,6 +187,12 @@ the lidar client, the edge and the renderer. They are parts of the sender or
 processing time, not additions to it, except the edge's encode: that codes
 the result it sends back, after its processing ends.
 
+"Where the time goes" and "Latency budget split" show both as slices of their
+own, taken out of sender and processing (`budget.encode_ns`, `.decode_ns`;
+`encode_mean_ns`, `decode_mean_ns` in the timeseries). The encode there is the
+sending side's; the edge's result encode is not part of that leg. Without a
+codec they show the three stages alone.
+
 ### Path through the RAN
 
 Below glass-to-glass, on the same time axis, each frame's path through the

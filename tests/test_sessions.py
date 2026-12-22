@@ -252,6 +252,18 @@ class TestSessionDetail:
         assert budget.total_ns == pytest.approx(100.0)
         assert budget.unaccounted_ns == pytest.approx(25.0)
 
+    def test_budget_takes_the_senders_encode_and_the_edges_decode(self):
+        rows = [
+            window(0, sender=metric(10, 20.0), encode=metric(10, 15.0), service="mec-cast-pub-0"),
+            # The edge's own encode codes the result it returns: not this leg.
+            window(0, e2e=metric(10, 100.0), sender=metric(10, 20.0),
+                   processing=metric(10, 25.0), decode=metric(10, 8.0), encode=metric(10, 3.0)),
+            window(0, e2e=metric(10, 150.0), decode=metric(10, 4.0), service="mec-cast-render-0"),
+        ]
+        budget = build_session_detail("run-1", rows).budget
+        assert (budget.encode_ns, budget.decode_ns) == (15.0, 8.0)
+        assert (budget.sender_ns, budget.processing_ns) == (20.0, 25.0)
+
     def test_slo_compliance_counts_windows_under_the_threshold(self):
         rows = [
             window(0, e2e=metric(10, 1e6, p99=50_000_000)),
@@ -293,6 +305,18 @@ class TestTimeseries:
         assert len(series.t) == len(series.elapsed_s) == len(series.e2e_p50_ns) == 3
         assert series.e2e_p50_ns[1] is None
         assert series.elapsed_s == [0.0, 2.0, 4.0]
+
+    def test_a_window_takes_the_nearest_encode_of_the_sending_side(self):
+        rows = [
+            window(0, encode=metric(10, 5e6), service="mec-cast-pub-0"),
+            window(0, e2e=metric(10, 1e6), decode=metric(10, 7e6), encode=metric(10, 9.0)),
+            window(1, encode=metric(10, 6e6), service="mec-cast-pub-0"),
+            window(1, e2e=metric(10, 1e6)),
+            window(30, e2e=metric(10, 1e6)),  # a minute on: no encode to pair with
+        ]
+        series = build_timeseries("run-1", rows)
+        assert series.encode_mean_ns == [5e6, 5e6, 6e6, 6e6, None]
+        assert series.decode_mean_ns == [None, 7e6, None, None, None]
 
     def test_reliability_is_strictly_boolean(self):
         rows = [

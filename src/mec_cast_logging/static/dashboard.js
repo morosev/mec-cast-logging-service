@@ -260,10 +260,15 @@ function drawDonut(budget) {
     $('donutHint').textContent = '';
     return;
   }
+  // Codec time is carved out of the stage it is part of; 0 without a codec.
+  const encode = budget.encode_ns || 0;
+  const decode = budget.decode_ns || 0;
   const parts = [
-    ['Sender', Math.max(budget.sender_ns, 0), css('--violet')],
+    [encode ? 'Rest of sender' : 'Sender', Math.max(budget.sender_ns - encode, 0), css('--violet')],
+    ['Encode', encode, css('--amber')],
     ['Network', Math.max(budget.network_ns, 0), css('--blue')],
-    ['Processing', Math.max(budget.processing_ns, 0), css('--accent')],
+    ['Decode', decode, css('--green')],
+    [decode ? 'Rest of processing' : 'Processing', Math.max(budget.processing_ns - decode, 0), css('--accent')],
     ['Unaccounted', Math.max(budget.unaccounted_ns, 0), css('--text-faint')],
   ].filter(([, value]) => value > 0);
 
@@ -290,7 +295,7 @@ function drawDonut(budget) {
   const rows = parts.map(([label, value, colour], index) => `
     <rect x="196" y="${44 + index * 26}" width="10" height="10" rx="2.5" fill="${colour}"/>
     <text x="213" y="${53 + index * 26}" font-size="12" fill="${css('--text-muted')}">${label}</text>
-    <text x="316" y="${53 + index * 26}" font-size="12" text-anchor="end"
+    <text x="345" y="${53 + index * 26}" font-size="12" text-anchor="end"
           font-family="${css('--mono')}" fill="${css('--text')}">${((value / total) * 100).toFixed(0)}%</text>
   `).join('');
 
@@ -520,42 +525,47 @@ function drawG2G(series, budgetMs) {
 function drawBudgetSeries(series) {
   const target = $('budgetChart');
   target.innerHTML = '';
-  // Cumulative so the areas stack: sender, then +network, then +processing.
-  const sender = series.sender_mean_ns.map(ms);
-  const network = series.network_mean_ns.map(ms);
-  const processing = series.processing_mean_ns.map(ms);
   const add = (a, b) => a.map((value, i) => (value === null && b[i] === null
     ? null : (value || 0) + (b[i] || 0)));
-
-  const level1 = sender;
-  const level2 = add(level1, network);
-  const level3 = add(level2, processing);
+  // A stage and the codec time inside it: the codec's part, capped at the
+  // stage since they come from different windows, and the rest.
+  const split = (stage, codec) => {
+    const part = stage.map((v, i) => (v === null || codec[i] === null ? null : Math.min(codec[i], v)));
+    return [part, stage.map((v, i) => (v === null ? null : v - (part[i] || 0)))];
+  };
+  const [encode, sender] = split(series.sender_mean_ns.map(ms), series.encode_mean_ns.map(ms));
+  const [decode, processing] = split(series.processing_mean_ns.map(ms), series.decode_mean_ns.map(ms));
+  const coded = (values) => values.some((v) => v !== null);
+  const parts = [
+    [coded(encode) ? 'Rest of sender' : 'Sender', '--violet', sender],
+    ...(coded(encode) ? [['Encode', '--amber', encode]] : []),
+    ['Network', '--blue', series.network_mean_ns.map(ms)],
+    ...(coded(decode) ? [['Decode', '--green', decode]] : []),
+    [coded(decode) ? 'Rest of processing' : 'Processing', '--accent', processing],
+  ];
+  // Cumulative so the areas stack, in the order a frame meets them.
+  const levels = [];
+  parts.forEach(([, , own], k) => levels.push(k ? add(levels[k - 1], own) : own));
+  const shade = (token) => `color-mix(in srgb, ${css(token)} 30%, transparent)`;
 
   const options = {
     ...chartSize(target, 240),
     scales: { x: { time: false }, ms: {} },
     legend: { live: true },
     axes: [elapsedAxis(), msAxis('milliseconds')],
-    bands: [
-      { series: [3, 2], fill: `color-mix(in srgb, ${css('--accent')} 30%, transparent)` },
-      { series: [2, 1], fill: `color-mix(in srgb, ${css('--blue')} 30%, transparent)` },
-    ],
+    bands: parts.slice(1).map(([, token], k) => ({ series: [k + 2, k + 1], fill: shade(token) })),
     series: [
       { label: 'elapsed', value: (_, v) => clock(v) },
-      { label: 'sender', scale: 'ms', stroke: css('--violet'), width: 1.4, fill:
-        `color-mix(in srgb, ${css('--violet')} 30%, transparent)`,
-        value: (_, v) => (v === null ? '—' : `${v.toFixed(2)} ms`) },
-      { label: '+network', scale: 'ms', stroke: css('--blue'), width: 1.4,
-        value: (_, v) => (v === null ? '—' : `${v.toFixed(2)} ms`) },
-      { label: '+processing', scale: 'ms', stroke: css('--accent'), width: 1.4,
-        value: (_, v) => (v === null ? '—' : `${v.toFixed(2)} ms`) },
+      ...parts.map(([label, token], k) => ({
+        label: k ? `+${label.toLowerCase()}` : label.toLowerCase(),
+        scale: 'ms', stroke: css(token), width: 1.4, ...(k ? {} : { fill: shade(token) }),
+        value: (_, v) => (v === null || v === undefined ? '—' : `${v.toFixed(2)} ms`),
+      })),
     ],
   };
-  state.charts.push(new uPlot(options, [series.elapsed_s, level1, level2, level3], target));
+  state.charts.push(new uPlot(options, [series.elapsed_s, ...levels], target));
 
-  $('budgetLegend').innerHTML = [
-    ['Sender', '--violet'], ['Network', '--blue'], ['Processing', '--accent'],
-  ].map(([label, token]) =>
+  $('budgetLegend').innerHTML = parts.map(([label, token]) =>
     `<span><i class="swatch" style="background:${css(token)}"></i>${label}</span>`).join('');
 }
 
