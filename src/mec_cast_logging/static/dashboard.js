@@ -632,15 +632,25 @@ const METRIC_LABELS = {
   network: 'Network',
   processing: 'Processing',
   sender: 'Sender',
+  encode: 'Encode',
+  decode: 'Decode',
 };
 
 function fillMetrics(detail) {
   const body = $('metricsTable').querySelector('tbody');
   const order = ['e2e', 'sender', 'network', 'processing'];
-  body.innerHTML = order.filter((key) => detail.metrics[key]).map((key) => {
-    const m = detail.metrics[key];
+  const rows = order.filter((key) => detail.metrics[key])
+    .map((key) => [METRIC_LABELS[key], '', detail.metrics[key]]);
+  // Codec work is each node's own: one row per node that encoded or decoded.
+  for (const s of detail.by_service) {
+    for (const key of ['encode', 'decode']) {
+      if (s.codec && s.codec[key]) rows.push([METRIC_LABELS[key], s.service, s.codec[key]]);
+    }
+  }
+  body.innerHTML = rows.map(([label, service, m]) => {
     return `<tr>
-      <td class="name">${METRIC_LABELS[key]}</td>
+      <td class="name">${label}${
+        service ? `<span class="dim"> · ${escapeHtml(service)}</span>` : ''}</td>
       <td>${m.samples.toLocaleString()}</td>
       <td>${ns(m.mean_ns)}</td>
       <td>${ns(m.stddev_ns)}</td>

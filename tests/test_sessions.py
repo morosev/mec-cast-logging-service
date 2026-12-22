@@ -31,7 +31,8 @@ def metric(count, mean, stddev=0.0, p50=None, p90=None, p99=None, low=None, high
     }
 
 
-def window(index, *, e2e=None, sender=None, network=None, processing=None, reliable=True,
+def window(index, *, e2e=None, sender=None, network=None, processing=None, encode=None,
+           decode=None, reliable=True,
            offset_ns=100, dropped_total=0, dropped_delta=0, rows=10, seq_first=0, seq_last=9,
            service="mec-cast-edge", host="edge-1"):
     return {
@@ -46,6 +47,8 @@ def window(index, *, e2e=None, sender=None, network=None, processing=None, relia
                 "network": network,
                 "processing": processing,
                 "sender": sender,
+                "encode": encode,
+                "decode": decode,
             },
             "drops": {
                 "samples_total": dropped_total,
@@ -213,6 +216,21 @@ class TestSessionDetail:
         detail = build_session_detail("run-1", rows)
         assert [s.service for s in detail.by_service] == ["edge", "lidar"]
         assert {s.rows_written for s in detail.by_service} == {10, 7}
+
+    def test_codec_times_stay_with_the_service_that_spent_them(self):
+        rows = [
+            window(0, sender=metric(10, 1e6), encode=metric(10, 4e6), service="lidar"),
+            window(0, e2e=metric(10, 1e6), decode=metric(10, 3e6), encode=metric(10, 2e5)),
+            window(1, e2e=metric(10, 1e6), service="uncoded"),
+        ]
+        detail = build_session_detail("run-1", rows)
+        codec = {s.service: s.codec for s in detail.by_service}
+        assert codec["lidar"]["encode"].mean_ns == pytest.approx(4e6)
+        assert "decode" not in codec["lidar"]
+        assert codec["mec-cast-edge"]["decode"].mean_ns == pytest.approx(3e6)
+        assert codec["mec-cast-edge"]["encode"].mean_ns == pytest.approx(2e5)
+        assert codec["uncoded"] == {}
+        assert "encode" not in detail.metrics
 
     def test_ptp_untrustworthy_when_any_window_is_unlocked(self):
         rows = [

@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any
 
 from .schemas import (
+    CODEC_METRIC_NAMES,
     METRIC_NAMES,
     BudgetSplit,
     MetricSummary,
@@ -181,6 +182,16 @@ def _slope_per_minute(elapsed_s: Sequence[float], values: Sequence[float]) -> fl
     return (numerator / denominator) * 60.0
 
 
+def _codec(contexts: Sequence[dict[str, Any]]) -> dict[str, MetricSummary]:
+    """One service's encode and decode times, for those it reported."""
+    found: dict[str, MetricSummary] = {}
+    for name in CODEC_METRIC_NAMES:
+        blocks = [block for context in contexts if (block := _metric(context, name)) is not None]
+        if (summary := summarise_metric(blocks)) is not None:
+            found[name] = summary
+    return found
+
+
 def _budget(metrics: dict[str, MetricSummary]) -> BudgetSplit | None:
     """Split the e2e mean into its three stages, with the residual made explicit."""
     e2e = metrics.get("e2e")
@@ -304,6 +315,7 @@ def build_session_detail(
                 seq_last=seq_last,
                 frames_expected=expected,
                 frames_missing=missing,
+                codec=_codec(service_contexts),
             )
         )
 

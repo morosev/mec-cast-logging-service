@@ -178,6 +178,15 @@ and marked in the picker, rather than silently showing a different one.
 A run absent from *every* period was never recorded rather than aged out:
 components post only when their `LOGGING_URL` is set.
 
+### Codec times
+
+Under the four delays, the metrics table has an **Encode** and a **Decode**
+row for each service that reported them (`metrics.encode`, `metrics.decode`;
+`by_service[].codec` in `/sessions/{trace_id}`): in mec-cast, G-PCC coding at
+the lidar client, the edge and the renderer. They are parts of the sender or
+processing time, not additions to it, except the edge's encode: that codes
+the result it sends back, after its processing ends.
+
 ### Path through the RAN
 
 Below glass-to-glass, on the same time axis, each frame's path through the

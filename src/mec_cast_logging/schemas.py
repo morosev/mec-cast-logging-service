@@ -127,6 +127,9 @@ class StatsResponse(BaseModel):
 
 
 METRIC_NAMES: tuple[str, ...] = ("e2e", "network", "processing", "sender")
+#: A node's own codec work, part of its sender or processing time. Reported
+#: per service: the encoder and the decoder of one frame are different nodes.
+CODEC_METRIC_NAMES: tuple[str, ...] = ("encode", "decode")
 
 
 class MetricSummary(BaseModel):
@@ -173,6 +176,11 @@ class ServiceStats(BaseModel):
         description="Expected minus written: frames that never reached the "
         "recorder at all. None when it cannot be computed -- no sequence, or "
         "several concurrent producers numbering into the same service.",
+    )
+    codec: dict[str, MetricSummary] = Field(
+        default_factory=dict,
+        description="`encode` and `decode`: this service's codec time per frame. "
+        "Absent for a service that did neither.",
     )
 
 
